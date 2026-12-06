@@ -21,6 +21,11 @@
 /* The layout rules below set display, which would otherwise beat the hidden attribute. */
 .wl-bar [hidden], .wl-nav[hidden], .wl [hidden] { display: none !important; }
 
+/* On a phone the page never glides on its own. SDC turns on smooth scrolling, and iPhone
+   Safari can carry the page away from the box you tapped as the keyboard opens. The app's
+   own jumps are already instant, so this only changes what the browser does by itself. */
+@media (pointer: coarse) { html { scroll-behavior: auto; } }
+
 /* ---------- app bar and main links ---------- */
 .wl-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sdc-space-sm);
   padding: var(--sdc-space-sm) var(--sdc-gutter); background: var(--sdc-bg); border-bottom: var(--sdc-control-border) solid var(--sdc-rule); }

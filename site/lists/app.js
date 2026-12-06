@@ -190,6 +190,33 @@
     if (S.data && document.visibilityState === 'visible' && !busy()) load(true);
   });
 
+  // On a phone, the box you tap stays on screen while the keyboard slides up. iPhone Safari
+  // can scroll the page away as the keyboard opens (Steve saw it land on the shortcut steps
+  // at the bottom of the list, 2026-12-06). For a moment after the tap, if the box has left
+  // the visible area, bring it back to the middle. After that, scrolling is left to the person.
+  const touchScreen = window.matchMedia('(pointer: coarse)');
+  const typingBox = n => n && n.matches && n.matches('input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=hidden]), textarea, select');
+  let keepUntil = 0;
+  const keepInView = () => {
+    const f = document.activeElement;
+    if (Date.now() > keepUntil || !typingBox(f)) return;
+    const r = f.getBoundingClientRect();
+    const vv = window.visualViewport;
+    const top = vv ? vv.offsetTop : 0, height = vv ? vv.height : window.innerHeight;
+    if (r.bottom > top && r.top < top + height) return;
+    f.scrollIntoView({ block: 'center', behavior: 'instant' });
+  };
+  document.addEventListener('focusin', e => {
+    if (!touchScreen.matches || !typingBox(e.target)) return;
+    keepUntil = Date.now() + 1200;
+    for (const ms of [100, 350, 700, 1100]) setTimeout(keepInView, ms);
+  });
+  window.addEventListener('scroll', keepInView, { passive: true });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', keepInView);
+    window.visualViewport.addEventListener('scroll', keepInView);
+  }
+
   // ------------------------------------------------------------ addresses (the Back button works)
 
   function urlFor({ view = 'lists', list, item } = {}) {
@@ -318,14 +345,16 @@
     if (signin === 'out') say('You are signed out on this device.', 'success');
     // Keep only the parts of the address that say which page this is.
     const keep = new URLSearchParams();
-    for (const k of ['item', 'view', 'list']) if (q.get(k)) keep.set(k, q.get(k));
+    // A branch's own sign-in link (?join=<key>) stays in the address, so a reload keeps its name.
+    if (/^[a-f0-9]{12}$/.test(q.get('join') || '')) S.joinKey = q.get('join');
+    for (const k of ['item', 'view', 'list', 'join']) if (q.get(k)) keep.set(k, q.get(k));
     const s = keep.toString();
     history.replaceState(null, '', location.pathname + (s ? '?' + s : ''));
   }
 
   function startView() {
     readRoute();
-    if (S.view === 'people' && !me().admin) { S.view = 'lists'; history.replaceState(null, '', urlFor()); }
+    if (S.view === 'people' && !peopleOk()) { S.view = 'lists'; history.replaceState(null, '', urlFor()); }
     const pending = store.get('wl-pending-add');
     if (pending && Date.now() - (pending.at || 0) < 2 * 3600e3) {
       S.view = 'lists';
@@ -379,7 +408,7 @@
     else if (S.view === 'item') title = drawItem(root);
     else if (S.view === 'shopping') title = drawShopping(root);
     else if (S.view === 'draws') title = drawDraws(root);
-    else if (S.view === 'people' && me().admin) title = drawPeople(root);
+    else if (S.view === 'people' && peopleOk()) title = drawPeople(root);
     else title = drawLists(root);
     document.title = `${title} · ${SITE}`;
     const target = asked || kept;
@@ -410,7 +439,7 @@
     const links = [navLink(urlFor({ list: me().id }), 'Lists', on === 'lists'),
       navLink(urlFor({ view: 'shopping' }), 'My shopping', on === 'shopping'),
       navLink(urlFor({ view: 'draws' }), 'Draw names', on === 'draws')];
-    if (me().admin) links.push(navLink(urlFor({ view: 'people' }), 'People', on === 'people'));
+    if (peopleOk()) links.push(navLink(urlFor({ view: 'people' }), 'People', on === 'people'));
     nav.replaceChildren(...links);
     nav.hidden = false;
   }
@@ -570,14 +599,15 @@
     // A parent who keeps a child's list can change its details or remove it, right here.
     const keptKid = owner.kid && rel !== 'own' && keeps(rel);
     const quiet = !S.kidForm && !S.kidPanel && !S.share && !S.send;
-    const shareLink = linkBtn(rel === 'own' ? 'Change who can see it' : 'Who can see it', () => openShare(owner), { id: 'shareEdit' });
+    // On a branch, who sees a list is set by the branch itself (its admins), so there is nothing to change.
+    const shareLink = me().branch ? null : linkBtn(rel === 'own' ? 'Change who can see it' : 'Who can see it', () => openShare(owner), { id: 'shareEdit' });
     const kidLinks = keptKid && quiet ? el('div', { class: 'wl-actions wl-actions--links' },
       linkBtn('Edit details', () => openKidEdit(owner), { id: 'kidEdit' }), shareLink,
       linkBtn('Remove this list', () => openLayer('remove-list', () => { S.kidPanel = { id: owner.id }; S.focus = '#kp-remove'; }, '#kidRemove'),
         { id: 'kidRemove' })) : null;
     // Your own list says who can see it, with a way to change that.
     const ownShare = rel === 'own' ? el('div', null, el('p', { class: 'wl-sub' }, sharedText(owner)),
-      quiet ? el('div', { class: 'wl-actions wl-actions--links' }, shareLink) : null) : null;
+      quiet && shareLink ? el('div', { class: 'wl-actions wl-actions--links' }, shareLink) : null) : null;
 
     // Sending the list by text or email: an installed app has no address bar to copy from.
     const sendLinks = quiet ? el('div', { class: 'wl-actions wl-actions--links' },
@@ -718,6 +748,7 @@
   function sharedText(owner) {
     const yours = owner.rel === 'own';
     const whose = yours ? 'your list' : `${possessive(owner.name)} list`;
+    if (me().branch) return `${S.data.site.adminName} can see ${whose}, to shop from it. Nobody else on ${me().branch.name} can.`;
     if (!Array.isArray(owner.audience)) return `Everyone on the wish list can see ${whose}.`;
     const nameFor = m => (m.id === me().id ? 'you' : m.name);
     const who = owner.audience.map(id => S.data.members.find(m => m.id === id)).filter(Boolean).map(nameFor);
@@ -1806,31 +1837,44 @@
 
   // ------------------------------------------------------------ People (the admin only)
 
+  // People: the top admin sees everyone and sets up branches; a branch's admins see only the
+  // people on their branch (see Branches in rules.js), with the same add, edit and remove.
+  const branchesIRun = () => (S.data && S.data.branches) || [];
+  const peopleOk = () => Boolean(S.data && (me().admin || branchesIRun().length));
+  const branchName = id => (branchesIRun().find(b => b.id === id) || {}).name || 'a branch';
+
   function drawPeople(root) {
-    const people = [...S.data.people].sort((a, b) => a.name.localeCompare(b.name));
-    const adults = people.filter(p => p.email);
+    const top = me().admin;
+    const runs = branchesIRun();
+    const people = S.data.people.filter(p => top || (p.branch && runs.some(b => b.id === p.branch)))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const adults = S.data.people.filter(p => p.email && (top || !p.branch)).sort((a, b) => a.name.localeCompare(b.name));
+    const names = runs.map(b => b.name).join(' and ');
+    const blank = () => ({ name: '', email: '', admin: false, managers: [], parentsSee: false, branch: top ? null : runs[0].id });
     root.append(el('header', { class: 'wl-listhead' },
       el('div', null, pageH('People'),
-        el('p', { class: 'wl-sub' }, 'Only you see this page. Only people here with an email can sign in. A kid has no email; the parents you pick keep the kid\'s list. Parents can also add lists for their own kids, from their list.')),
+        el('p', { class: 'wl-sub' }, top
+          ? 'Only you see this page. Only people here with an email can sign in. A kid has no email; the parents you pick keep the kid\'s list. Parents can also add lists for their own kids, from their list.'
+          : `You run ${names}. The people you add here can sign in and see only the lists the branch shares. They do not see each other's lists, and the rest of the family does not see theirs.`)),
       S.personForm && !S.personForm.id ? null : btn('Add a person', () => openLayer('person', () => {
         S.personPanel = null;
-        S.personForm = { values: { name: '', email: '', admin: false, managers: [], parentsSee: false } };
+        S.personForm = { values: blank() };
         S.focus = '#pf-name';
       }, '#addPersonBtn'), true, { id: 'addPersonBtn' })));
     if (S.personForm && !S.personForm.id) root.append(el('div', { class: 'wl-panel' }, personForm(adults)));
-    // Asking to join, from the sign-in page. Add opens the person form with their name and email.
+    // Asking to join, from a sign-in page. Add opens the person form with their name and email.
     const reqs = S.data.requests || [];
     if (reqs.length && !S.personForm) {
       root.append(el('section', { class: 'wl-group', 'aria-labelledby': 'reqH' },
         el('h2', { class: 'sdc-subhead', id: 'reqH' }, `Asking to join (${reqs.length})`),
         el('ul', { class: 'wl-rows' }, reqs.map(r => el('li', { class: 'wl-row wl-row--plain' }, el('div', { class: 'wl-row__body' },
           el('p', { class: 'sdc-subhead' }, r.name),
-          el('p', { class: 'wl-row__meta' }, `${r.email} · asked ${day(r.at)}`),
+          el('p', { class: 'wl-row__meta' }, `${r.email} · asked ${day(r.at)}${r.branch && (top || runs.length > 1) ? ` · for ${branchName(r.branch)}` : ''}`),
           r.note ? el('p', null, `"${r.note}"`) : null,
           el('div', { class: 'wl-actions' },
             btn(`Add ${r.name}`, () => openLayer('person', () => {
               S.personPanel = null;
-              S.personForm = { values: { name: r.name, email: r.email, admin: false, managers: [], parentsSee: false } };
+              S.personForm = { values: { ...blank(), name: r.name, email: r.email, branch: r.branch || (top ? null : runs[0].id) } };
               S.focus = '#pf-name';
             }, `#ra-${r.id}`), true, { id: `ra-${r.id}` }),
             linkBtn('Decline', () => openLayer('decline', () => { S.personPanel = { id: r.id, kind: 'decline' }; S.focus = '#rq-yes'; }, `#rd-${r.id}`),
@@ -1844,13 +1888,16 @@
             btn('Cancel', closeLayer)) : null))))));
     }
 
+    if (!people.length && !top) root.append(el('p', { class: 'wl-empty' }, `Nobody is on ${names} yet. Add someone, or send them the sign-in link below so they can ask to join.`));
     root.append(el('ul', { class: 'wl-rows' }, people.map(p => {
       if (S.personForm && S.personForm.id === p.id) return el('li', { class: 'wl-row wl-row--plain' }, personForm(adults));
       const meta = p.email ? p.email
         : `Kid. Kept by ${(p.keptBy || []).join(' and ') || 'nobody yet, pick a parent'}.${p.addedBy ? ` Added by ${p.addedBy}.` : ''}`;
       const tags = [];
       if (p.admin) tags.push(tag('idea', 'Can add and remove people'));
-      if (p.kid) tags.push(tag(p.parentsSee ? 'done' : 'idea', p.parentsSee ? 'Parents see purchases' : 'Purchases hidden from parents'));
+      if (top && p.branch) tags.push(tag('idea', `On ${branchName(p.branch)}`));
+      if (top && runs.some(b => b.admins.includes(p.id))) tags.push(tag('idea', `Runs ${runs.filter(b => b.admins.includes(p.id)).map(b => b.name).join(' and ')}`));
+      if (p.kid && top) tags.push(tag(p.parentsSee ? 'done' : 'idea', p.parentsSee ? 'Parents see purchases' : 'Purchases hidden from parents'));
       if (Array.isArray(p.audience)) {
         const n = p.audience.length;
         tags.push(tag('idea', n ? `Shared with ${n} ${n === 1 ? 'person' : 'people'}` : 'Shared with no one else'));
@@ -1871,16 +1918,84 @@
           btn('Yes, sign them out', async () => { if (await change({ op: 'signOutPerson', id: p.id }, `${p.name} is signed out everywhere.`)) closeLayer(); }, true, { id: 'pp-signout' }),
           btn('Cancel', cancel))
         : el('div', { class: 'wl-actions wl-actions--links' },
-          linkBtn('Edit', () => openLayer('person', () => {
+          top || p.email ? linkBtn('Edit', () => openLayer('person', () => {
             S.personPanel = null;
-            S.personForm = { id: p.id, values: { name: p.name, email: p.email || '', admin: p.admin, managers: [...(p.managers || [])], parentsSee: p.parentsSee } };
+            S.personForm = { id: p.id, values: { name: p.name, email: p.email || '', admin: p.admin, managers: [...(p.managers || [])], parentsSee: p.parentsSee, branch: p.branch || null } };
             S.focus = '#pf-name';
-          }, `#pe-${p.id}`), { id: `pe-${p.id}` }),
+          }, `#pe-${p.id}`), { id: `pe-${p.id}` }) : null,
           p.email ? linkBtn('Sign out everywhere', () => openLayer('signout', () => { S.personPanel = { id: p.id, kind: 'signout' }; S.focus = '#pp-signout'; }, `#ps-${p.id}`), { id: `ps-${p.id}` }) : null,
           isMe ? null : linkBtn('Remove', () => openLayer('remove', () => { S.personPanel = { id: p.id, kind: 'remove' }; S.focus = '#pp-remove'; }, `#pr-${p.id}`), { id: `pr-${p.id}` }))));
     })));
-    root.append(siteNamePanel(), shortcutPanel());
+    if (top) {
+      root.append(el('section', { class: 'wl-group', 'aria-labelledby': 'branchesH' },
+        el('h2', { class: 'sdc-subhead', id: 'branchesH' }, 'Branches'),
+        el('p', null, 'A branch is its own circle, like friends of one family. The grown-ups you pick run it: they add and remove its people, and requests from its sign-in link go to them. Its people see only the lists it shares, and the rest of the family does not see them. You see everything.'),
+        ...runs.map(b => branchPanel(b)),
+        S.branchNew ? branchPanel(null)
+          : el('div', { class: 'wl-actions' }, btn('Add a branch', () => { S.branchNew = true; S.focus = '#br-new-name'; draw(); }, false, { id: 'addBranchBtn' }))));
+      root.append(siteNamePanel(), shortcutPanel());
+    } else {
+      for (const b of runs) root.append(branchPanel(b));
+    }
     return 'People';
+  }
+
+  // One branch: its sign-in link, its name, who runs it (the top admin picks), and the lists it
+  // shares. Its admins and the kids they keep are always shared.
+  function branchPanel(b) {
+    const top = me().admin;
+    const key = b ? b.id : 'new';
+    const pre = `br-${key}`;
+    const edits = S.branchEdit || (S.branchEdit = {});
+    const f = edits[key] || (edits[key] = { name: b ? b.name : '', admins: b ? [...b.admins] : [], shared: b ? [...b.shared] : [] });
+    const main = S.data.people.filter(p => !p.branch).sort((x, y) => x.name.localeCompare(y.name));
+    const always = new Set(b ? [...b.admins, ...b.kept] : []);
+    const link = b ? `${location.origin}/lists?join=${b.key}` : '';
+    const who = b ? b.admins.map(id => (S.data.people.find(p => p.id === id) || {}).name).filter(Boolean) : [];
+    const removing = b && S.branchRemove === b.id;
+    return el('form', { class: 'wl-panel wl-form', novalidate: true, 'aria-labelledby': `${pre}-h`, onsubmit: async e => {
+      e.preventDefault();
+      if (!f.name.trim()) { say('Give the branch a name.', 'error'); S.focus = `#${pre}-name`; draw(); return; }
+      const ok = await change({ op: 'saveBranch', id: b ? b.id : undefined, name: f.name, admins: f.admins, shared: f.shared },
+        b ? 'Saved.' : `${f.name.trim()} is set up. Its sign-in link is below.`);
+      if (ok) { delete edits[key]; if (!b) S.branchNew = false; S.focus = b ? `#${pre}-name` : '#branchesH'; draw(); }
+    } },
+    el('h2', { class: 'sdc-subhead', id: `${pre}-h` }, b ? b.name : 'Add a branch'),
+    b ? el('div', { class: 'wl-fields' },
+      field({ id: `${pre}-link`, label: 'Sign-in link for this branch', value: link, attrs: { readonly: true, autocomplete: 'off' },
+        hint: `Send it to the people who should join. When they ask to join there, ${who.length ? who.join(' and ') : 'its admins'} get the email.`,
+        addon: btn('Copy the link', async () => {
+          try { await navigator.clipboard.writeText(link); say('Copied. Paste it into a text or an email.', 'success'); }
+          catch (e) { $(`${pre}-link`).select(); say('Tap and hold the link, choose Select All, then Copy.', 'warning'); }
+        }, false, { id: `${pre}-copy` }) })) : null,
+    el('div', { class: 'wl-fields' },
+      field({ id: `${pre}-name`, label: 'Name', value: f.name, required: true, attrs: { maxlength: 60, autocomplete: 'off' },
+        hint: 'On its sign-in page, in its emails, and in the bar at the top for its people.', oninput: e => { f.name = e.target.value; } })),
+    top ? el('fieldset', { class: 'sdc-fieldset' },
+      el('legend', null, 'Who runs it'),
+      el('p', { class: 'sdc-fieldset__desc' }, 'They add and remove its people, and get its requests to join.'),
+      el('div', { class: 'sdc-choice-set' }, main.filter(p => p.email).map(p => choice({
+        name: `${pre}-admins`, value: p.id, label: p.name, radio: false, checked: f.admins.includes(p.id),
+        onchange: e => { f.admins = e.target.checked ? [...f.admins, p.id] : f.admins.filter(id => id !== p.id); } })))) : null,
+    el('fieldset', { class: 'sdc-fieldset' },
+      el('legend', null, 'Lists its people see'),
+      el('p', { class: 'sdc-fieldset__desc' }, b ? 'The people who run it, and the kids they keep, are always shown. Pick anyone else to share.'
+        : 'The people who run it, and the kids they keep, are always shown. Pick anyone else to share.'),
+      el('div', { class: 'sdc-choice-set' }, main.map(p => always.has(p.id)
+        ? choice({ name: `${pre}-shared`, value: p.id, label: `${p.name} (always)`, radio: false, checked: true, disabled: true })
+        : choice({ name: `${pre}-shared`, value: p.id, label: p.name, radio: false, checked: f.shared.includes(p.id),
+          onchange: e => { f.shared = e.target.checked ? [...f.shared, p.id] : f.shared.filter(id => id !== p.id); } })))),
+    removing ? el('div', { class: 'wl-confirm' },
+      el('p', null, `Remove ${b.name}? Its sign-in link stops working and its waiting requests go. Its people have to be removed or moved first.`),
+      btn(`Yes, remove ${b.name}`, async () => {
+        const ok = await change({ op: 'removeBranch', id: b.id }, `${b.name} was removed.`);
+        S.branchRemove = null; if (ok) S.focus = '#branchesH'; draw();
+      }, true, { id: `${pre}-yes` }),
+      btn('No, keep it', () => { S.branchRemove = null; S.focus = `#${pre}-del`; draw(); })) : null,
+    el('div', { class: 'wl-actions' },
+      el('button', { class: 'sdc-btn sdc-btn--primary', type: 'submit' }, b ? 'Save' : 'Set up the branch'),
+      !b ? btn('Cancel', () => { S.branchNew = false; delete edits.new; S.focus = '#addBranchBtn'; draw(); }) : null,
+      b && top && !removing ? linkBtn('Remove this branch', () => { S.branchRemove = b.id; S.focus = `#${pre}-yes`; draw(); }, { id: `${pre}-del` }) : null));
   }
 
   // The names of this wish list: the full one on the sign-in page and in emails, the short
@@ -1930,12 +2045,18 @@
     const v = f.values;
     const isMe = f.id === me().id;
     const parents = adults.filter(p => p.id !== f.id);
+    // A branch's admins add grown-ups to their branch only; the top admin can put anyone on any.
+    const top = me().admin;
+    const runs = branchesIRun();
+    const groups = top ? [{ value: '', label: 'The main family' }, ...runs.map(b => ({ value: b.id, label: b.name }))]
+      : runs.map(b => ({ value: b.id, label: b.name }));
+    const runsOne = runs.some(b => b.admins.includes(f.id));
     return el('form', { class: 'wl-form', novalidate: true, onsubmit: async e => {
       e.preventDefault();
       const name = v.name.trim();
       f.nameError = name ? null : 'Enter a name.';
       if (f.nameError) { S.focus = '#pf-name'; draw(); return; }
-      const ok = await change({ op: 'savePerson', id: f.id, name, email: v.email, admin: v.admin, managers: v.managers, parentsSee: v.parentsSee },
+      const ok = await change({ op: 'savePerson', id: f.id, name, email: v.email, admin: v.admin, managers: v.managers, parentsSee: v.parentsSee, branch: v.branch || null },
         f.id ? 'Saved.' : `${name} was added.${v.email ? ' They can sign in with that email now.' : ''}`,
       );
       if (ok) { closeLayer(); return; }
@@ -1951,16 +2072,19 @@
         hint: 'The name everyone sees, like Grandma or Aunt Suzy.', oninput: e => { v.name = e.target.value; } }),
       field({ id: 'pf-email', label: 'Email', type: 'email', value: v.email, error: f.emailError || null,
         attrs: { autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', inputmode: 'email', disabled: isMe ? true : null },
-        hint: isMe ? 'Your own email cannot be changed here.' : 'Leave it empty for a kid who has no email.',
+        hint: isMe ? 'Your own email cannot be changed here.' : top ? 'Leave it empty for a kid who has no email.' : 'The address they will sign in with.',
         oninput: e => {
           v.email = e.target.value;
           if (f.emailError) { f.emailError = null; clearError(e.target); }
           // A grown-up with an email gets the sign-in choice; a kid gets the parent choices.
           const kid = !v.email.trim();
           if ($('pf-kid')) $('pf-kid').hidden = !kid;
-          if ($('pf-adminWrap')) $('pf-adminWrap').hidden = kid;
-        } })),
-    el('fieldset', { class: 'sdc-fieldset', id: 'pf-kid', hidden: Boolean(v.email.trim()) },
+          if ($('pf-adminWrap')) $('pf-adminWrap').hidden = kid || Boolean(v.branch);
+        } }),
+      groups.length > 1 && !isMe && !runsOne ? selectField({ id: 'pf-branch', label: 'Group', value: v.branch || '',
+        options: groups, hint: 'People on a branch see only the lists it shares.',
+        onchange: e => { v.branch = e.target.value || null; if ($('pf-adminWrap')) $('pf-adminWrap').hidden = !v.email.trim() || Boolean(v.branch); } }) : null),
+    !top ? null : el('fieldset', { class: 'sdc-fieldset', id: 'pf-kid', hidden: Boolean(v.email.trim()) },
       el('legend', null, 'For a kid: the parents who keep this list'),
       parents.length ? el('div', { class: 'sdc-choice-set' }, parents.map(p => choice({
         name: 'pf-managers', value: p.id, label: p.name, radio: false, checked: v.managers.includes(p.id),
@@ -1969,7 +2093,7 @@
       el('div', { class: 'sdc-choice-set' }, choice({ name: 'pf-see', value: 'see', radio: false, checked: v.parentsSee,
         label: 'Parents can see what was bought', onchange: e => { v.parentsSee = e.target.checked; } })),
       el('p', { class: 'sdc-fieldset__desc' }, 'Turn it on if the parents shop for the kid too, so they do not buy the same thing.')),
-    isMe ? null : el('div', { class: 'sdc-choice-set', id: 'pf-adminWrap', hidden: !v.email.trim() }, choice({ name: 'pf-admin', value: 'admin', radio: false, checked: v.admin,
+    isMe || !top ? null : el('div', { class: 'sdc-choice-set', id: 'pf-adminWrap', hidden: !v.email.trim() || Boolean(v.branch) }, choice({ name: 'pf-admin', value: 'admin', radio: false, checked: v.admin,
       label: 'Can add and remove people', onchange: e => { v.admin = e.target.checked; } })),
     el('div', { class: 'wl-actions' },
       el('button', { class: 'sdc-btn sdc-btn--primary', type: 'submit' }, f.id ? 'Save' : 'Add person'),
@@ -2528,7 +2652,7 @@
     if (!name) { fieldError('rq-name', 'Enter your name.'); $('rq-name').focus(); return; }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { fieldError('rq-email', 'Type your email address, like name@gmail.com.'); $('rq-email').focus(); return; }
     say('Sending…');
-    const r = await api('/request', { name, email, note: $('rq-note').value.trim(), website: $('rq-website').value });
+    const r = await api('/request', { name, email, note: $('rq-note').value.trim(), website: $('rq-website').value, ...(S.joinKey ? { join: S.joinKey } : {}) });
     if (!r.ok) {
       say('');
       const where = /email/i.test(r.data.message || '') ? 'rq-email' : 'rq-name';
@@ -2594,17 +2718,21 @@
     const text = { title: info.title, short: info.shortTitle, admin: info.adminName };
     for (const n of document.querySelectorAll('[data-site]')) if (text[n.dataset.site]) n.textContent = text[n.dataset.site];
     if (!S.data) document.title = SITE;
+    // Someone on a branch writes to the branch's admins, not the top admin.
+    if (info.contactHex !== undefined) setContact(info.contactHex);
   }
-  api('/config').then(r => {
+  function setContact(hex) {
+    let address = '';
+    for (let i = 0; i < (hex || '').length; i += 2) address += String.fromCharCode(parseInt(hex.substr(i, 2), 16));
+    $('mailAdmin').href = address ? 'mailto:' + address : '#';
+    $('mailAdmin').hidden = !address;
+  }
+  // Runs before readArrival(), so the branch key is read here too.
+  if (/^[a-f0-9]{12}$/.test(new URLSearchParams(location.search).get('join') || '')) S.joinKey = new URLSearchParams(location.search).get('join');
+  api('/config' + (S.joinKey ? `?join=${S.joinKey}` : '')).then(r => {
     if (!r.ok) return;
-    applySite(r.data);
-    const hex = r.data.contactHex || '';
-    if (hex) {
-      let address = '';
-      for (let i = 0; i < hex.length; i += 2) address += String.fromCharCode(parseInt(hex.substr(i, 2), 16));
-      $('mailAdmin').href = 'mailto:' + address;
-      $('mailAdmin').hidden = false;
-    }
+    // Signed in on a branch already: its own names came with the lists, so keep them.
+    if (!(S.data && S.data.me.branch)) applySite(r.data);
     // The SDC display face, Nickel Gothic, from an Adobe Fonts project when one is set.
     if (r.data.adobeKit && !document.querySelector('link[href*="use.typekit.net"]')) {
       document.head.append(el('link', { rel: 'stylesheet', href: `https://use.typekit.net/${r.data.adobeKit}.css` }));

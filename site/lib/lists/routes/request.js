@@ -11,7 +11,7 @@ import { json, isSameSiteJson, readJson, BAD } from '../http.js';
 import { readState, updateState, storageConfigured } from '../store.js';
 import { cleanJoinRequest, newId, LIMITS, OpError } from '../rules.js';
 import { sendJoinRequest } from '../mail.js';
-import { siteInfo } from '../site.js';
+import { siteInfo, branchInfo } from '../site.js';
 
 const MAIL_PER_DAY = 10;
 const MIN_REPLY = 1500;    // ms, as for sign-in
@@ -41,7 +41,10 @@ async function answer(request) {
   const now = Date.now();
   try {
     const { state } = await readState();
-    const site = siteInfo(state);
+    // From a branch's own sign-in link (/lists?join=<key>): the request goes to its admins.
+    const branch = typeof body.join === 'string' && /^[a-f0-9]{12}$/.test(body.join)
+      ? (state.branches || []).find(b => b.key === body.join) || null : null;
+    const site = branch ? branchInfo(state, branch) : siteInfo(state);
     // The hidden field was filled, so this is a bot. It gets the same answer as everyone.
     if (typeof body.website === 'string' && body.website.trim()) return json(sent(site));
     if (state.people.some(p => p.email === req.email)) return json(sent(site));       // already on the list
@@ -49,9 +52,10 @@ async function answer(request) {
       s.requests = s.requests || [];
       if (s.people.some(p => p.email === req.email)) return null;
       const old = s.requests.find(r => r.email === req.email);
-      if (old) { Object.assign(old, { name: req.name, note: req.note, at: now }); return null; }
+      const where = branch ? { branch: branch.id } : {};
+      if (old) { Object.assign(old, { name: req.name, note: req.note, at: now }); if (branch) old.branch = branch.id; else delete old.branch; return null; }
       if (s.requests.length >= LIMITS.requests) return null;
-      s.requests.push({ id: newId(), ...req, at: now });
+      s.requests.push({ id: newId(), ...req, ...where, at: now });
       const day = new Date(now).toISOString().slice(0, 10);
       const m = s.settings && s.settings.requestMail;
       const n = m && m.d === day ? m.n : 0;
@@ -61,7 +65,7 @@ async function answer(request) {
     });
     if (extra) {
       const origin = process.env.LISTS_ORIGIN || new URL(request.url).origin;
-      try { await sendJoinRequest({ ...extra, link: `${origin}/lists?view=people`, site }); }
+      try { await sendJoinRequest({ ...extra, link: `${origin}/lists?view=people`, site, to: branch ? site.emails : null }); }
       catch (e) { console.error('request mail failed', e && e.message); }   // the request is saved either way
     }
     return json(sent(site));

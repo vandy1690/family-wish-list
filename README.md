@@ -27,6 +27,7 @@ Store wish lists tie a family to one store, and most list apps assume everyone i
 - **How many and notes on every gift,** right on the form: "3 pairs, size L, any color but pink." Cards show the start of the note.
 - **Draw names** (Secret Santa). Only the giver sees who they drew, not even the person who started the draw. Spending limit, give-by date, and pairs to keep apart; parents and their own kids never draw each other.
 - **Ask to join.** A relative who is not on the list can ask from the sign-in page. Only the admin adds people.
+- **Branches.** A separate circle inside the wish list, like the friends of one family. The admin picks the grown-ups who run it; they add and remove its people, and its own sign-in link sends requests to join to them. Its people see only the lists it shares (the people who run it, the kids they keep, and anyone else chosen), never each other's lists, and the rest of the family never sees them. The admin sees everything.
 - **Share by text, WhatsApp or email.** Every list has a button that starts a text, a WhatsApp message or an email with the list's link written in, so someone using the installed app (which has no address bar) can pass a list along. There is no copy-the-link button on purpose.
 - **A safety check on every store link.** See below.
 - **My shopping:** everything you bought, in one place. Tap "It has been given" after a gift is opened. Anything still marked bought counts as given on December 26.
@@ -50,7 +51,7 @@ Every change goes through the same file (`apply()`), which checks who is asking 
 
 Limiting who sees something never hides it from the people who need it:
 
-- **A list** is always seen by its owner, a kid's parents, the admin, and anyone who drew that person in a name draw.
+- **A list** is always seen by its owner, a kid's parents, the admin, and anyone who drew that person in a name draw. A list on a branch is seen only by those people and the branch's admins.
 - **A gift shown to only some people** is always seen by whoever added it, the list's owner and a kid's parents (for their own gifts, never a secret idea), and anyone who already bought it or chipped in. The admin is not an exception, so a surprise for the admin stays a surprise. The one exception is a gift whose author was removed from the list, so it is never stuck where nobody can change it.
 - **A name draw** stays a secret from whoever set it up. A draw is refused when its Keep apart pairs would leave someone only one person to draw, or (above three people) only two ways to match everyone, since then the matches could be worked out. Everyone in a draw sees how many pairs are kept apart. Drawing a name never opens a list to someone it was hidden from: for a kid, every parent who keeps the kid's list must already see the person drawn.
 
@@ -71,6 +72,7 @@ Limiting who sees something never hides it from the people who need it:
 Everything is driven the way a person would use it, in a real browser:
 
 - **api:** over 810 checks of the rules, sign-in, photos, link lookups and link safety, robots.txt, list and gift sharing, going in together, gift history, join requests and name draws.
+- **branches:** a branch's people see only its shared lists, the main family never sees them, and only its admins manage them.
 - **flow, onboard, family:** click-through suites in Chromium on a computer and a phone, from first sign-in to drawing names.
 - **screens:** 60 screens in light and dark, at phone and computer widths, each run through [axe](https://github.com/dequelabs/axe-core) for WCAG 2.2 AA, with checks for sideways scrolling and page errors.
 - **grid:** fields that sit side by side line up.

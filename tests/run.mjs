@@ -1,6 +1,6 @@
 // Runs the test suites, each against its own fresh dev server and empty data folder.
 //
-//   npm test                 api, flow, onboard, family, grid
+//   npm test                 api, branches, flow, onboard, family, grid
 //   npm run test:screens     screenshots of every screen, plus axe (WCAG 2.2 AA) in light and dark
 //   node tests/run.mjs flow  one suite
 import { spawn } from 'node:child_process';
@@ -11,7 +11,7 @@ import net from 'node:net';
 import { ROOT } from './paths.mjs';
 import { makePhotos } from './photos.mjs';
 
-const ALL = ['api', 'flow', 'onboard', 'family', 'grid'];
+const ALL = ['api', 'branches', 'flow', 'onboard', 'family', 'grid'];
 const wanted = process.argv.slice(2).length ? process.argv.slice(2) : ALL;
 
 const freePort = () => new Promise(resolve => {

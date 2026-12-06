@@ -18,7 +18,7 @@ import { randomUUID, randomInt } from 'node:crypto';
 import { siteInfo } from './site.js';
 import { localCheck, forPage } from './linkcheck.js';
 
-export const LIMITS = { people: 80, itemsPerList: 250, ideasPerList: 100, items: 5000, title: 200, note: 400, about: 600, name: 40, kidsPerParent: 12, draws: 30, requests: 25 };
+export const LIMITS = { people: 80, itemsPerList: 250, ideasPerList: 100, items: 5000, title: 200, note: 400, about: 600, name: 40, kidsPerParent: 12, draws: 30, requests: 25, branches: 10 };
 const ID_RE = /^[A-Za-z0-9_-]{6,40}$/;
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@.]+(\.[^\s@.]+)+$/;
 const DAY = 864e5;
@@ -153,8 +153,46 @@ export function canSee(state, me, ownerId, drawn = drawnFor(state, me)) {
   const owner = state.people.find(p => p.id === ownerId);
   if (!owner) return false;
   if ((owner.managers || []).includes(me.id)) return true;
-  if (!Array.isArray(owner.audience) || owner.audience.includes(me.id)) return true;
-  return drawn.has(ownerId);
+  const open = !Array.isArray(owner.audience) || owner.audience.includes(me.id);
+  // Someone on a branch sees only the lists the branch shares (and their own kids, above).
+  if (me.branch) return (open && branchShares(state, branchOf(state, me), ownerId)) || drawn.has(ownerId);
+  // A branch's own people are seen by the branch's admins only (and the top admin, above).
+  if (owner.branch) return (open && runsBranch(branchOf(state, owner), me)) || drawn.has(ownerId);
+  return open || drawn.has(ownerId);
+}
+
+// ---------------------------------------------------------------- branches
+// A branch is a separate circle inside the wish list, like Smith Friends and Family. Its
+// admins (grown-ups from the main family) add and remove its people. Its people see only the
+// lists the branch shares: its admins, the kids its admins keep, and any other lists chosen
+// (`shared`), plus lists for their own kids. The main family never sees a branch's people.
+// The top admin sees everything. Someone asks to join a branch from its own sign-in link
+// (/lists?join=<key>), and that request goes to the branch's admins.
+//
+// state.branches: [{ id, name, key, admins: [personId], shared: [personId], createdAt }]
+// person.branch / request.branch: the branch id, for people and requests that belong to one.
+
+export const branchOf = (state, p) => (p && p.branch ? (state.branches || []).find(b => b.id === p.branch) || null : null);
+export const runsBranch = (b, me) => Boolean(b && me && b.admins.includes(me.id));
+export const branchesRunBy = (state, me) => (state.branches || []).filter(b => runsBranch(b, me));
+
+// Every list a branch shares with its people.
+export function branchLists(state, b) {
+  if (!b) return new Set();
+  const out = new Set([...b.admins, ...(b.shared || [])]);
+  for (const k of state.people) if (!k.email && (k.managers || []).some(id => b.admins.includes(id))) out.add(k.id);
+  return out;
+}
+const branchShares = (state, b, ownerId) => branchLists(state, b).has(ownerId);
+
+// Whether `me` knows this person is on the wish list at all, for the names offered when
+// choosing who sees a list or who to ask. A branch's people know only the branch's shared
+// lists and admins; the main family does not know a branch's people.
+export function knows(state, me, p) {
+  if (me.admin || p.id === me.id) return true;
+  if (me.branch) { const b = branchOf(state, me); return Boolean(b) && (b.admins.includes(p.id) || branchShares(state, b, p.id)); }
+  if (p.branch) return runsBranch(branchOf(state, p), me);
+  return true;
 }
 
 // What a changed gift said before, field by field, for the people who already bought it.
@@ -248,6 +286,7 @@ export function view(state, me, now = Date.now()) {
 
   const drawn = drawnFor(state, me);
   const sees = id => canSee(state, me, id, drawn);
+  const mine = branchesRunBy(state, me);
   const audienceOf = p => (Array.isArray(p.audience) ? p.audience : null);
 
   // Only the lists this person may see. Everyone else stays out of the names entirely.
@@ -255,10 +294,16 @@ export function view(state, me, now = Date.now()) {
     const rel = relation(state, me, p.id);
     const out = { id: p.id, name: p.name, about: p.about || '', kid: !p.email, rel };
     if (Array.isArray(p.managers) && p.managers.length) out.keptBy = p.managers.map(nameOf);
+    if (p.branch) out.branch = p.branch;
     if (me.admin) {
       Object.assign(out, { email: p.email || '', admin: Boolean(p.admin),
         managers: Array.isArray(p.managers) ? p.managers : [], parentsSee: Boolean(p.parentsSee), audience: audienceOf(p) });
       if (p.addedBy && p.addedBy !== me.id) out.addedBy = nameOf(p.addedBy);
+    } else if (p.branch && runsBranch(branchOf(state, p), me)) {
+      // A branch's admins see the email of each person on their branch, to manage them.
+      out.email = p.email || '';
+      if (p.addedBy && p.addedBy !== me.id) out.addedBy = nameOf(p.addedBy);
+      if (keepsList(rel)) out.audience = audienceOf(p);
     } else if (keepsList(rel)) {
       // Their own list, or a child's list they keep: they see who it is shared with.
       out.audience = audienceOf(p);
@@ -268,7 +313,7 @@ export function view(state, me, now = Date.now()) {
     return out;
   });
   // Everyone who can sign in, by name only: for choosing who sees a list.
-  const members = state.people.filter(p => p.email).map(p => ({ id: p.id, name: p.name, ...(p.admin ? { admin: true } : {}) }))
+  const members = state.people.filter(p => p.email && knows(state, me, p)).map(p => ({ id: p.id, name: p.name, ...(p.admin ? { admin: true } : {}) }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const items = [];
@@ -374,6 +419,7 @@ export function view(state, me, now = Date.now()) {
 
   return {
     me: { id: me.id, name: me.name, admin: Boolean(me.admin), about: me.about || '',
+      ...(me.branch && branchOf(state, me) ? { branch: { id: me.branch, name: branchOf(state, me).name } } : {}),
       setup: me.setup || null, tour: me.tour || null, chipMail: me.chipMail !== false },
     // What this person gave, newest first: their history, plus gifts given and not yet cleared.
     history: [
@@ -386,13 +432,20 @@ export function view(state, me, now = Date.now()) {
     ].map(h => ({ ...h, ownerName: state.people.some(p => p.id === h.ownerId) ? nameOf(h.ownerId) : h.ownerName || 'Someone' }))
       .sort((a, b) => b.at - a.at),
     people, members, items, shopping, draws, now,
-    // Requests to join, from the sign-in page. Only the admin sees them.
-    ...(me.admin ? { requests: (state.requests || []).map(r => ({ id: r.id, name: r.name, email: r.email, note: r.note || '', at: r.at })) } : {}),
+    // Requests to join, from the sign-in page. The top admin sees them all; a branch's admins
+    // see the ones that came in through their branch's own link.
+    ...(me.admin || mine.length ? { requests: (state.requests || []).filter(r => me.admin || mine.some(b => b.id === r.branch))
+      .map(r => ({ id: r.id, name: r.name, email: r.email, note: r.note || '', at: r.at, ...(r.branch ? { branch: r.branch } : {}) })) } : {}),
+    // The branches this person runs (all of them, for the top admin), to manage on People.
+    ...(me.admin || mine.length ? { branches: (me.admin ? state.branches || [] : mine).map(b => ({
+      id: b.id, name: b.name, key: b.key, admins: [...b.admins], shared: [...(b.shared || [])],
+      lists: [...branchLists(state, b)], kept: [...branchLists(state, b)].filter(id => !b.admins.includes(id) && !(b.shared || []).includes(id)) })) } : {}),
     // Family-wide settings everyone may see: the iPhone shortcut's iCloud link, once the admin
     // shares it, and the names of this wish list (empty until the admin sets them on People).
     settings: { shortcutLink: (state.settings && state.settings.shortcutLink) || '',
       title: (state.settings && state.settings.title) || '', shortTitle: (state.settings && state.settings.shortTitle) || '' },
-    site: (({ title, shortTitle, adminName }) => ({ title, shortTitle, adminName }))(siteInfo(state))
+    site: (({ title, shortTitle, adminName, contact }) => ({ title, shortTitle, adminName,
+      ...(me.branch ? { contactHex: Buffer.from(contact || '').toString('hex') } : {}) }))(siteInfo(state, me))
   };
 }
 
@@ -458,7 +511,9 @@ export function validate(body) {
       const managers = Array.isArray(body.managers) ? [...new Set(body.managers.filter(isId))].slice(0, 6) : [];
       if (!email && !managers.length) throw new OpError('invalid', 'Add an email address, or pick the parents who keep this kid\'s list.');
       if (body.id !== undefined) needId(body.id, 'person');
-      return { op, id: body.id, name, email, admin: Boolean(body.admin), managers, parentsSee: Boolean(body.parentsSee) };
+      // Which branch they are on: an id, null for the main family, or left out to keep it as is.
+      const branch = body.branch === undefined ? undefined : isId(body.branch) ? body.branch : null;
+      return { op, id: body.id, name, email, admin: Boolean(body.admin), managers, parentsSee: Boolean(body.parentsSee), branch };
     }
     case 'saveKid': {
       // A parent adds or changes a list for their own child: a name, the other parent, and
@@ -478,6 +533,14 @@ export function validate(body) {
       return { op, personId: needId(body.personId, 'person'), audience, kidsToo: Boolean(body.kidsToo) };
     }
     case 'dismissRequest': return { op, id: needId(body.id, 'request') };
+    case 'saveBranch': {
+      const name = oneLine(body.name, 60);
+      if (!name) throw new OpError('invalid', 'Give the branch a name, like Smith Friends and Family.');
+      const ids = v => (Array.isArray(v) ? [...new Set(v.filter(isId))].slice(0, LIMITS.people) : []);
+      if (body.id !== undefined) needId(body.id, 'branch');
+      return { op, id: body.id, name, admins: ids(body.admins).slice(0, 6), shared: ids(body.shared) };
+    }
+    case 'removeBranch': return { op, id: needId(body.id, 'branch') };
     case 'saveDraw': {
       const name = oneLine(body.name, 60);
       if (!name) throw new OpError('invalid', 'Give the draw a name, like Christmas 2026.');
@@ -529,6 +592,7 @@ function dropPerson(state, id) {
   archive(state, state.buys.filter(b => theirs.has(b.itemId) && b.buyerId !== id), Date.now());
   state.history = (state.history || []).filter(h => h.giverId !== id);
   state.people = state.people.filter(p => p.id !== id);
+  for (const b of state.branches || []) { b.admins = b.admins.filter(x => x !== id); b.shared = (b.shared || []).filter(x => x !== id); }
   // A kid left with no parent cannot be reached; the admin sees "no parent" and can fix it.
   for (const p of state.people) if (Array.isArray(p.managers)) p.managers = p.managers.filter(m => m !== id);
   state.items = state.items.filter(i => !theirs.has(i.id));
@@ -667,7 +731,8 @@ export function apply(state, op, me, now = Date.now(), outbox = []) {
   state.notes = state.notes || [];
   const item = id => state.items.find(i => i.id === id);
   const person = id => state.people.find(p => p.id === id);
-  const boss = siteInfo(state).adminName;
+  const boss = siteInfo(state, me).adminName;
+  const branchById = id => (state.branches || []).find(b => b.id === id) || null;
   const adminOnly = () => { if (!me.admin) throw new OpError('forbidden', `Only ${boss} can change who is on the list.`, 403); };
   const drawn = drawnFor(state, me);
   const visible = ownerId => canSee(state, me, ownerId, drawn);
@@ -812,7 +877,7 @@ export function apply(state, op, me, now = Date.now(), outbox = []) {
       const notified = [], skipped = [];
       for (const id of op.people) {
         const p = person(id);
-        if (!p || p.id === me.id || !canChipIn(state, p, it)) continue;
+        if (!p || p.id === me.id || !knows(state, me, p) || !canChipIn(state, p, it)) continue;
         if (p.chipMail === false) { skipped.push({ name: p.name, why: 'off' }); continue; }
         if (noted(state, p.id, it.id, 'ask', now, DAY)) { skipped.push({ name: p.name, why: 'today' }); continue; }
         if (!mailBudget(state, now)) { skipped.push({ name: p.name, why: 'limit' }); continue; }
@@ -841,7 +906,22 @@ export function apply(state, op, me, now = Date.now(), outbox = []) {
       return p.id;
     }
     case 'savePerson': {
-      adminOnly();
+      const target = op.id ? person(op.id) : null;
+      if (!me.admin) {
+        // A branch's admins add and change the people on their own branch: grown-ups only
+        // (parents add their own kids from their list), never an admin, never moved off it.
+        const b = branchById(target ? target.branch : op.branch);
+        if (!runsBranch(b, me)) adminOnly();
+        if (!op.email) throw new OpError('invalid', 'Add their email address. Parents add lists for their own kids from their list.');
+        Object.assign(op, { admin: false, branch: b.id, managers: [] });
+      } else if (op.branch) {
+        if (!branchById(op.branch)) throw new OpError('not_found', 'That branch is no longer here. Reload and try again.', 409);
+        if (op.id && (state.branches || []).some(b => b.admins.includes(op.id))) {
+          throw new OpError('invalid', `${target ? target.name : 'They'} run a branch, so they stay in the main family.`);
+        }
+        if (op.id === me.id) throw new OpError('invalid', 'You stay in the main family.');
+        op.admin = false;
+      }
       const clash = op.email && state.people.find(p => p.email === op.email && p.id !== op.id);
       if (clash) throw new OpError('invalid', `${clash.name} already uses that email address.`);
       const managers = op.email ? [] : op.managers.filter(id => id !== op.id && person(id)?.email);
@@ -852,25 +932,28 @@ export function apply(state, op, me, now = Date.now(), outbox = []) {
         if (p.id === me.id && (!op.admin || !op.email)) throw new OpError('invalid', 'You cannot take away your own access.');
         if (p.email !== op.email) { p.ver = (p.ver || 0) + 1; p.code = null; }
         Object.assign(p, { name: op.name, email: op.email, admin: Boolean(op.email) && op.admin, managers, parentsSee: !op.email && op.parentsSee });
+        if (op.branch) p.branch = op.branch;
+        else if (op.branch === null) delete p.branch;
         if (op.email) state.requests = (state.requests || []).filter(r => r.email !== op.email);
         return p.id;
       }
       if (state.people.length >= LIMITS.people) throw new OpError('limit', `The list holds up to ${LIMITS.people} people.`);
       const id = newId();
       state.people.push({ id, name: op.name, email: op.email, admin: Boolean(op.email) && op.admin, managers,
-        parentsSee: !op.email && op.parentsSee, about: '', ver: 0, createdAt: now });
+        parentsSee: !op.email && op.parentsSee, about: '', ver: 0, createdAt: now,
+        ...(op.branch ? { branch: op.branch } : {}), ...(me.admin ? {} : { addedBy: me.id }) });
       // Adding someone who asked to join answers their request.
       if (op.email) state.requests = (state.requests || []).filter(r => r.email !== op.email);
       return id;
     }
     case 'removePerson': {
-      adminOnly();
+      if (!me.admin && !runsBranch(branchOf(state, person(op.id)), me)) adminOnly();
       if (op.id === me.id) throw new OpError('invalid', 'You cannot remove yourself.');
       dropPerson(state, op.id);
       return op.id;
     }
     case 'saveKid': {
-      const chosen = op.managers.filter(id => id !== op.id && person(id)?.email);
+      const chosen = op.managers.filter(id => id !== op.id && person(id)?.email && knows(state, me, person(id)));
       const same = state.people.find(p => p.id !== op.id && p.name.toLowerCase() === op.name.toLowerCase());
       if (same) {
         // Grown-ups' names are no secret (everyone picks from them when sharing). For a kid,
@@ -906,7 +989,7 @@ export function apply(state, op, me, now = Date.now(), outbox = []) {
       }
       const id = newId();
       state.people.push({ id, name: op.name, email: '', admin: false, managers, parentsSee: op.parentsSee,
-        about: '', ver: 0, createdAt: now, addedBy: me.id });
+        about: '', ver: 0, createdAt: now, addedBy: me.id, ...(me.branch ? { branch: me.branch } : {}) });
       return id;
     }
     case 'removeKid': {
@@ -936,9 +1019,40 @@ export function apply(state, op, me, now = Date.now(), outbox = []) {
       return p.id;
     }
     case 'dismissRequest': {
-      adminOnly();
-      state.requests = (state.requests || []).filter(r => r.id !== op.id);
+      const r = (state.requests || []).find(x => x.id === op.id);
+      if (!me.admin && !(r && runsBranch(branchById(r.branch), me))) adminOnly();
+      state.requests = (state.requests || []).filter(x => x.id !== op.id);
       return null;
+    }
+    case 'saveBranch': {
+      // The top admin sets up a branch and picks who runs it. Its admins may rename it and
+      // change which lists it shares, from the lists they can see themselves.
+      const b = op.id ? branchById(op.id) : null;
+      if (op.id && !b) throw new OpError('not_found', 'That branch is no longer here. Reload and try again.', 409);
+      if (!me.admin && !runsBranch(b, me)) throw new OpError('forbidden', `Only ${boss} can set up a branch.`, 403);
+      const main = id => { const p = person(id); return Boolean(p) && !p.branch; };
+      const picked = op.shared.filter(id => main(id) && (me.admin || visible(id)));
+      // Lists the top admin shared that this branch admin cannot see stay shared.
+      const shared = me.admin ? picked : [...(b.shared || []).filter(id => !visible(id)), ...picked];
+      if (!me.admin) { Object.assign(b, { name: op.name, shared: [...new Set(shared)] }); return b.id; }
+      const admins = op.admins.filter(id => main(id) && person(id).email);
+      if (!admins.length) throw new OpError('invalid', 'Pick at least one grown-up to run this branch.');
+      if (b) { Object.assign(b, { name: op.name, admins, shared }); return b.id; }
+      state.branches = state.branches || [];
+      if (state.branches.length >= LIMITS.branches) throw new OpError('limit', `There can be up to ${LIMITS.branches} branches.`);
+      const id = newId();
+      state.branches.push({ id, name: op.name, key: randomUUID().replace(/-/g, '').slice(0, 12), admins, shared, createdAt: now });
+      return id;
+    }
+    case 'removeBranch': {
+      adminOnly();
+      const b = branchById(op.id);
+      if (!b) return op.id;
+      const n = state.people.filter(p => p.branch === b.id).length;
+      if (n) throw new OpError('invalid', `${b.name} still has ${n} ${n === 1 ? 'person' : 'people'}. Remove them, or move them to the main family, first.`);
+      state.branches = state.branches.filter(x => x.id !== b.id);
+      state.requests = (state.requests || []).filter(r => r.branch !== b.id);
+      return op.id;
     }
     case 'saveDraw': {
       // Anyone who signs in may start a draw among the lists they can see. When a draw is
@@ -993,7 +1107,9 @@ export function apply(state, op, me, now = Date.now(), outbox = []) {
       return p.id;
     }
     case 'signOutPerson': {
-      if (!me.admin && op.id !== me.id) throw new OpError('forbidden', `Only ${boss} can sign other people out.`, 403);
+      if (!me.admin && op.id !== me.id && !runsBranch(branchOf(state, person(op.id)), me)) {
+        throw new OpError('forbidden', `Only ${boss} can sign other people out.`, 403);
+      }
       const p = person(op.id);
       if (!p) throw new OpError('not_found', 'That person is no longer on the list.', 409);
       p.ver = (p.ver || 0) + 1;

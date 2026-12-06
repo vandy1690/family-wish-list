@@ -50,7 +50,7 @@ async function sendLink(request, email) {
   const { state } = await readState();
   const found = state.people.find(p => p.email === email);
   const bootstrap = !found && state.people.length === 0 && admin && email === admin;
-  const site = siteInfo(state);
+  const site = siteInfo(state, found);
   const SENT = sent(site);
   if (!found && !bootstrap) return json(SENT);
   if (found && found.linkAt && now - found.linkAt < RESEND_AFTER) return json(SENT);
@@ -77,7 +77,9 @@ async function sendLink(request, email) {
   const origin = process.env.LISTS_ORIGIN || new URL(request.url).origin;
   const link = `${origin}/api/lists/verify?t=${encodeURIComponent(linkToken(p, now))}`;
   try {
-    const r = await sendSignIn({ to: p.email, name: p.name, link, code, minutes: LINK_MINUTES, site: bootstrap ? { ...site, adminName: p.name } : site });
+    // Someone on a branch hears from the branch: its name, and replies go to its admins.
+    const r = await sendSignIn({ to: p.email, name: p.name, link, code, minutes: LINK_MINUTES,
+      site: bootstrap ? { ...site, adminName: p.name } : site, replyTo: site.emails });
     return json(r.dev ? { ...SENT, dev: r.dev } : SENT);
   } catch (e) {
     console.error('mail failed', e);

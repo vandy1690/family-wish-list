@@ -447,7 +447,7 @@ const h1 = (p, name) => p.getByRole('heading', { level: 1, name }).waitFor();
   const out = await pageFor(null, { width: 390, height: 800 });
   await out.goto(BASE + '/lists', { waitUntil: 'networkidle' });
   await out.locator('#welcomeH', { hasText: 'Smith Family and Friends Wish List' }).waitFor();
-  assert.equal(await out.locator('#email-hint').innerText(), 'The address John has for you. No password needed.');
+  assert.equal(await out.locator('#email-hint').innerText(), 'The address John added for you. No password needed.');
   assert.equal(await out.locator('#mailAdmin').innerText(), 'Email John');
   assert.equal(await out.locator('#mailAdmin').getAttribute('href'), 'mailto:john@example.com');
   step('John names the wish list on People; the bar, the tab and the sign-in page use it, and the footer emails him');

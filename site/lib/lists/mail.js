@@ -17,7 +17,7 @@ export const mailConfigured = () => devLinks() || Boolean(process.env.RESEND_API
 
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-export async function sendSignIn({ to, name, link, code, minutes, site }) {
+export async function sendSignIn({ to, name, link, code, minutes, site, replyTo }) {
   if (devLinks()) {
     console.log(`[dev] sign-in for ${to}: ${link}  code ${code}`);
     return { dev: { link, code } };
@@ -58,7 +58,8 @@ export async function sendSignIn({ to, name, link, code, minutes, site }) {
     body: JSON.stringify({
       from: fromAddress(site),
       to: [to],
-      ...(process.env.LISTS_REPLY_TO || process.env.LISTS_ADMIN_EMAIL ? { reply_to: process.env.LISTS_REPLY_TO || process.env.LISTS_ADMIN_EMAIL } : {}),
+      ...(replyTo && replyTo.length ? { reply_to: replyTo }
+        : process.env.LISTS_REPLY_TO || process.env.LISTS_ADMIN_EMAIL ? { reply_to: process.env.LISTS_REPLY_TO || process.env.LISTS_ADMIN_EMAIL } : {}),
       subject, text, html
     })
   });
@@ -97,11 +98,12 @@ ${n.lines.map(l => `<p style="margin:0 0 16px">${esc(l)}</p>`).join('\n')}
   return {};
 }
 
-// Tells the admin that someone asked to join from the sign-in page.
-export async function sendJoinRequest({ name, email, note, link, site }) {
-  const to = process.env.LISTS_ADMIN_EMAIL;
-  if (devLinks() || !to) {
-    console.log(`[dev] join request: ${name} <${email}>${note ? ` "${note}"` : ''}`);
+// Tells the admin that someone asked to join from the sign-in page. A request from a branch's
+// own sign-in link goes to that branch's admins instead (`to`).
+export async function sendJoinRequest({ name, email, note, link, site, to: toList }) {
+  const to = toList && toList.length ? toList : process.env.LISTS_ADMIN_EMAIL ? [process.env.LISTS_ADMIN_EMAIL] : [];
+  if (devLinks() || !to.length) {
+    console.log(`[dev] join request to ${to.join(', ') || 'nobody'}: ${name} <${email}>${note ? ` "${note}"` : ''}`);
     return { dev: true };
   }
   const key = process.env.RESEND_API_KEY;
@@ -124,7 +126,7 @@ ${note ? `<p style="margin:0 0 16px">Their note: ${esc(note)}</p>` : ''}
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from: fromAddress(site), to: [to], subject, text, html })
+    body: JSON.stringify({ from: fromAddress(site), to, reply_to: email, subject, text, html })
   });
   if (!res.ok) throw new Error(`Resend ${res.status}: ${(await res.text()).slice(0, 300)}`);
   return {};
