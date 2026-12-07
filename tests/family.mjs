@@ -343,7 +343,7 @@ const h1 = (p, name) => p.getByRole('heading', { level: 1, name }).waitFor();
   const hat = (await U.Mary.op({ op: 'addItem', ownerId: id.Mary, title: 'Wool hat', price: '20', qty: 2,
     url: 'https://www.rei.com/product/1/wool-hat' })).id;
   await a.goto(BASE + `/lists?item=${hat}`, { waitUntil: 'networkidle' });
-  await a.getByRole('button', { name: 'I bought this' }).click();
+  await a.getByRole('button', { name: 'I bought this', exact: true }).click();
   await a.getByRole('button', { name: /^Save/ }).click();
   await a.locator('#givenBtn').waitFor();
   const filled = await a.locator('.wl-stack .sdc-btn--primary').allInnerTexts();

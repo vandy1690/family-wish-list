@@ -1091,7 +1091,7 @@
     for (const b of it.buys) {
       if (onPage && b.mine) continue;          // the page says it in full: You marked 2 bought on Nov 6
       tags.push(tag('done', b.mine ? (it.qty > 1 ? `You bought ${b.qty}` : 'You bought this')
-        : it.qty > 1 ? `${b.buyer} bought ${b.qty}` : `Bought by ${b.buyer}`));
+        : it.qty > 1 ? `${b.buyer || 'Someone'} bought ${b.qty}` : `Bought by ${b.buyer || 'someone'}`));
     }
     if (!onPage && it.chips.length && !it.removed && it.need > 0) tags.push(tag('idea', `Going in together: ${money(it.chips.reduce((n, c) => n + c.cents, 0))}`));
     if (it.removed) tags.push(tag('stop', `${owner ? owner.name : 'The owner'} took this off the list`));
@@ -1162,10 +1162,19 @@
     if (shopper) {
       for (const b of it.buys) {
         // Undo sits with your own purchase line, not among the buttons.
-        body.append(el('p', { class: 'wl-detail__fact' }, `${b.mine ? 'You' : b.buyer} marked ${b.qty > 1 ? b.qty : 'it'} bought on ${day(b.at)}. `,
+        body.append(el('p', { class: 'wl-detail__fact' }, `${b.mine ? 'You' : b.buyer || 'Someone'} marked ${b.qty > 1 ? b.qty : 'it'} bought on ${day(b.at)}. `,
           b.mine ? linkBtn(b.qty > 1 ? 'Undo, I did not buy them' : 'Undo, I did not buy it',
             () => change({ op: 'unbuy', buyId: b.id }, 'Undone. It is back to not bought.').then(ok => { if (ok) { S.focus = '#pageH'; draw(); } }),
             { id: 'undoBuy' }) : null));
+        // Your own purchase: whether the other shoppers see your name, and a way to change it.
+        if (b.mine) {
+          body.append(el('p', { class: 'wl-detail__fact' }, b.anon
+            ? 'Your name is hidden. Other shoppers see that someone bought it, so nobody buys it twice. '
+            : 'Other shoppers see your name on it. ',
+            linkBtn(b.anon ? 'Show my name' : 'Hide my name', () => change({ op: 'buyName', buyId: b.id, anon: !b.anon },
+              b.anon ? 'Your name shows again.' : 'Your name is hidden. Other shoppers see "Bought by someone."')
+              .then(ok => { if (ok) { S.focus = '#nameBtn'; draw(); } }), { id: 'nameBtn' })));
+        }
       }
       const mineBuy = it.buys.find(b => b.mine);
       if (mineBuy && mineBuy.changed && it.was) body.append(el('p', { class: 'wl-detail__fact' }, wasText(it.was)));
@@ -1195,13 +1204,18 @@
       if (mine) {
         // After you buy, there is one main button: the next step.
         out.push(btn('It has been given', open('given', '#givenBtn'), true, { id: 'givenBtn' }));
-        if (wanted) out.push(btn('I bought more', open('buy', '#buyBtn'), false, { id: 'buyBtn' }));
+        if (wanted) out.push(btn('I bought more', () => { S.buyAnon = false; open('buy', '#buyBtn')(); }, false, { id: 'buyBtn' }));
       } else {
         if (href && wanted) {
           out.push(ext(shopLabel('Buy it', it.store), true));
           out.push(el('p', { class: 'wl-hint' }, 'The store opens in a new tab. After you buy it, come back here and tap I bought this.'));
         }
-        if (wanted) out.push(btn('I bought this', it.need === 1 ? () => buy(it, 1) : open('buy', '#buyBtn'), !href, { id: 'buyBtn' }));
+        if (wanted) {
+          out.push(btn('I bought this', it.need === 1 ? () => buy(it, 1) : () => { S.buyAnon = false; open('buy', '#buyBtn')(); }, !href, { id: 'buyBtn' }));
+          // The same, without your name: the other shoppers see "Bought by someone".
+          out.push(el('p', null, linkBtn('I bought this, hide my name', it.need === 1 ? () => buy(it, 1, true)
+            : () => { S.buyAnon = true; open('buy', '#buyAnonBtn')(); }, { id: 'buyAnonBtn' })));
+        }
       }
       if (wanted) {
         out.push(btn(it.chips.some(c => c.mine) ? 'Change my amount' : 'Go in together', () => openLayer('chip', () => {
@@ -1253,8 +1267,11 @@
     }
     if (S.panel === 'buy') {
       const opts = Array.from({ length: Math.max(1, it.need) }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }));
-      return el('form', { class: 'wl-confirm', novalidate: true, onsubmit: e => { e.preventDefault(); buy(it, Number($('p-qty').value) || 1); } },
+      return el('form', { class: 'wl-confirm', novalidate: true, onsubmit: e => { e.preventDefault(); buy(it, Number($('p-qty').value) || 1, $('p-anon').checked); } },
         selectField({ id: 'p-qty', label: `How many did you buy? ${it.need} still needed.`, options: opts, value: '1' }),
+        el('div', { class: 'sdc-choice-set' }, el('label', { class: 'sdc-choice' },
+          el('input', { type: 'checkbox', id: 'p-anon', name: 'p-anon', checked: Boolean(S.buyAnon || (mine && mine.anon)) }),
+          el('span', null, 'Hide my name from the other shoppers'))),
         el('button', { class: 'sdc-btn sdc-btn--primary', type: 'submit', id: 'p-buy' }, 'Save, I bought them'),
         btn('Cancel', closeLayer));
     }
@@ -1359,10 +1376,11 @@
     return null;
   }
 
-  async function buy(it, qty) {
+  async function buy(it, qty, anon) {
     const owner = person(it.ownerId);
     S.returnFocus = S.returnFocus === '#buyBtn' || !S.returnFocus ? '#givenBtn' : S.returnFocus;
-    const ok = await change({ op: 'buy', itemId: it.id, qty }, `Saved. ${it.rel === 'parent' ? '' : `${owner.name} will not see this. `}It is in My shopping too.`);
+    const ok = await change({ op: 'buy', itemId: it.id, qty, ...(anon !== undefined ? { anon } : {}) },
+      `Saved. ${it.rel === 'parent' ? '' : `${owner.name} will not see this. `}It is in My shopping too.${anon ? ' Your name is hidden from the other shoppers.' : ''}`);
     if (ok) closeLayer();
   }
 

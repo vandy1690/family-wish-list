@@ -903,6 +903,27 @@ const mary = new User('mary@example.com'), carlos = new User('carlos@example.com
   ok(lk.data.check && lk.data.check.level === 'caution' && lk.data.check.notes.length === 2, 'the lookup sends the check: ' + JSON.stringify(lk.data.check));
 }
 
+// A buyer can hide their name: the other shoppers see that someone bought it, nobody sees who.
+{
+  await sam.signIn();
+  const kite = (await jane.op({ op: 'addItem', ownerId: ids.Jane, title: 'Kite', qty: 2 })).data.id;
+  r = await grandma.op({ op: 'buy', itemId: kite, qty: 1, anon: true });
+  const seen = async u => (await u.data()).data.items.find(i => i.id === kite);
+  let g = (await seen(grandma)).buys[0];
+  ok(g.mine && g.anon && g.buyer === 'Grandma', 'Grandma sees her own name, marked hidden');
+  ok((await seen(sam)).buys[0].buyer === '' && (await seen(sam)).need === 1, 'Sam sees someone bought one, not who');
+  ok((await seen(john)).buys[0].buyer === '', 'the admin does not see who either');
+  ok(!JSON.stringify((await jane.data()).data.items.find(i => i.id === kite)).includes('buys'), 'Jane, the owner, sees no purchase at all');
+  r = await sam.op({ op: 'buyName', buyId: g.id, anon: false });
+  ok(r.status === 409, 'Sam cannot change Grandma\'s purchase');
+  r = await grandma.op({ op: 'buyName', buyId: g.id, anon: false });
+  ok(r.status === 200 && (await seen(sam)).buys[0].buyer === 'Grandma', 'Grandma shows her name again');
+  await grandma.op({ op: 'buy', itemId: kite, qty: 1, anon: true });
+  g = (await seen(grandma)).buys[0];
+  ok(g.qty === 2 && g.anon && (await seen(sam)).buys[0].buyer === '', 'buying one more, hidden, hides the name on both');
+  await jane.op({ op: 'removeItem', id: kite });
+}
+
 // A damaged data file stops every save instead of starting over from an empty list.
 {
   const { mkdtemp, writeFile, readFile, rm } = await import('node:fs/promises');

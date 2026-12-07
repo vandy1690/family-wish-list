@@ -347,7 +347,10 @@ export function view(state, me, now = Date.now()) {
       canEdit: mayEdit,
       removed: Boolean(it.removedAt),
       buys: t.open.map(b => ({
-        id: b.id, buyer: nameOf(b.buyerId), mine: b.buyerId === me.id, qty: b.qty, at: b.at,
+        // A buyer can keep their name from the other shoppers: they see "someone" bought it.
+        // Only the buyer knows it was them; not the admin, not a kid's parents.
+        id: b.id, buyer: b.anon && b.buyerId !== me.id ? '' : nameOf(b.buyerId), anon: Boolean(b.anon),
+        mine: b.buyerId === me.id, qty: b.qty, at: b.at,
         changed: Boolean(it.editedAt && it.editedAt > b.at)
       })),
       ...(t.open.some(b => it.editedAt && it.editedAt > b.at) && wasOf(it, t.left) ? { was: wasOf(it, t.left) } : {}),
@@ -488,7 +491,8 @@ export function validate(body) {
     case 'addItem': return { op, ownerId: needId(body.ownerId, 'person'), ...itemFields() };
     case 'editItem': return { op, id: needId(body.id), ...itemFields() };
     case 'removeItem': return { op, id: needId(body.id) };
-    case 'buy': return { op, itemId: needId(body.itemId), qty: qtyOf(body.qty) };
+    case 'buy': return { op, itemId: needId(body.itemId), qty: qtyOf(body.qty), ...(body.anon !== undefined ? { anon: Boolean(body.anon) } : {}) };
+    case 'buyName': return { op, buyId: needId(body.buyId, 'purchase'), anon: Boolean(body.anon) };
     case 'unbuy': case 'given': case 'ungiven': return { op, buyId: needId(body.buyId, 'purchase') };
     case 'chip': {
       const cents = body.amount === 0 || body.amount === '0' || body.amount === '' ? 0 : parsePrice(String(body.amount ?? ''));
@@ -826,10 +830,17 @@ export function apply(state, op, me, now = Date.now(), outbox = []) {
       if (t.need <= 0) throw new OpError('covered', 'Someone already bought this. The page now shows the latest.', 409);
       const qty = Math.min(op.qty, t.need);
       const mine = t.open.find(b => b.buyerId === me.id);
-      if (mine) { mine.qty += qty; mine.at = now; return mine.id; }
+      if (mine) { mine.qty += qty; mine.at = now; if (op.anon !== undefined) mine.anon = op.anon; return mine.id; }
       const id = newId();
-      state.buys.push({ id, itemId: it.id, buyerId: me.id, qty, at: now, givenAt: null });
+      state.buys.push({ id, itemId: it.id, buyerId: me.id, qty, at: now, givenAt: null, ...(op.anon ? { anon: true } : {}) });
       return id;
+    }
+    case 'buyName': {
+      // Show or hide your name on something you bought, any time before it is given.
+      const b = state.buys.find(x => x.id === op.buyId);
+      if (!b || b.buyerId !== me.id) throw new OpError('not_found', 'That purchase could not be found. Reload and try again.', 409);
+      if (op.anon) b.anon = true; else delete b.anon;
+      return b.id;
     }
     case 'unbuy': case 'given': case 'ungiven': {
       const b = state.buys.find(x => x.id === op.buyId);
